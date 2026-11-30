@@ -1,0 +1,215 @@
+zabbix_export:
+  version: '6.0'
+  groups:
+    - uuid: f41042ded3704b7ca4963ee1ce1068ca
+      name: Templates/Applications
+  templates:
+    - uuid: 3d98a2e413af49f884a111a87dbf0ef4
+      template: 'Asterisk FreePBX Trunks by Zabbix agent'
+      name: 'Asterisk FreePBX Trunks by Zabbix agent'
+      description: |
+        Мониторинг транков FreePBX 14 (chan_sip / PJSIP / IAX2) через Zabbix agent (passive).
+        Требуется UserParameter asterisk.trunks.get и скрипт asterisk_trunks.sh на сервере телефонии.
+        Timeout в zabbix_agentd.conf должен быть не меньше 20.
+      groups:
+        - name: Templates/Applications
+      items:
+        - uuid: b05e26a6daa445c0ab46762f307246c2
+          name: 'Asterisk: trunks raw data'
+          key: asterisk.trunks.get
+          delay: 1m
+          history: '0'
+          trends: '0'
+          value_type: TEXT
+          description: 'JSON со всеми транками. Мастер-элемент для discovery и зависимых элементов.'
+          tags:
+            - tag: component
+              value: raw
+          triggers:
+            - uuid: c3ccf037e95d4ee399a159fbd1a6bfa0
+              expression: 'nodata(/Asterisk FreePBX Trunks by Zabbix agent/asterisk.trunks.get,5m)=1'
+              name: 'Asterisk: no data about trunks for 5 minutes'
+              priority: WARNING
+              description: 'Нет данных от скрипта asterisk_trunks.sh: проверьте Asterisk, sudoers, Timeout агента и элемент (Unsupported).'
+              tags:
+                - tag: scope
+                  value: availability
+      discovery_rules:
+        - uuid: 0096c92c19b2481c950c57ab677869f5
+          name: 'Trunk discovery'
+          type: DEPENDENT
+          key: asterisk.trunks.discovery
+          delay: '0'
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#TRUNKNAME}'
+                value: '{$TRUNK.LLD.FILTER.NAME.MATCHES}'
+                formulaid: A
+              - macro: '{#TRUNKNAME}'
+                value: '{$TRUNK.LLD.FILTER.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+                formulaid: B
+          lifetime: 7d
+          description: 'Обнаружение транков FreePBX (таблица trunks).'
+          item_prototypes:
+            - uuid: cca77c1a7c6141729006671045db1d44
+              name: 'Trunk {#TRUNKNAME}: Status'
+              type: DEPENDENT
+              key: 'asterisk.trunk.status[{#CHANNELID}]'
+              delay: '0'
+              history: 31d
+              valuemap:
+                name: 'Asterisk trunk status'
+              description: '0 - Down, 1 - Up, 2 - Unknown, 3 - Disabled'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.trunks[?(@.channelid==''{#CHANNELID}'')].status'
+                - type: JAVASCRIPT
+                  parameters:
+                    - 'return JSON.parse(value)[0];'
+              master_item:
+                key: asterisk.trunks.get
+              tags:
+                - tag: component
+                  value: trunk
+                - tag: trunk
+                  value: '{#TRUNKNAME}'
+              trigger_prototypes:
+                - uuid: 232a197318f540188f2e80f8c36b7188
+                  expression: 'max(/Asterisk FreePBX Trunks by Zabbix agent/asterisk.trunk.status[{#CHANNELID}],#3)=0'
+                  name: 'Asterisk: Trunk {#TRUNKNAME} is down'
+                  priority: HIGH
+                  description: 'Транк {#TRUNKNAME} ({#TECH}) не зарегистрирован или недоступен 3 проверки подряд. Подробности - элемент "State".'
+                  tags:
+                    - tag: scope
+                      value: availability
+            - uuid: 95431d8fcd5343028904b02d2ccb4017
+              name: 'Trunk {#TRUNKNAME}: State'
+              type: DEPENDENT
+              key: 'asterisk.trunk.state[{#CHANNELID}]'
+              delay: '0'
+              history: 31d
+              trends: '0'
+              value_type: CHAR
+              description: 'Текстовое состояние: Registered / Rejected / Unreachable / Avail и т.д.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.trunks[?(@.channelid==''{#CHANNELID}'')].state'
+                - type: JAVASCRIPT
+                  parameters:
+                    - 'return JSON.parse(value)[0];'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1d
+              master_item:
+                key: asterisk.trunks.get
+              tags:
+                - tag: component
+                  value: trunk
+                - tag: trunk
+                  value: '{#TRUNKNAME}'
+            - uuid: 650246a2702b4c80956f2bd18f4b8de7
+              name: 'Trunk {#TRUNKNAME}: Latency'
+              type: DEPENDENT
+              key: 'asterisk.trunk.latency[{#CHANNELID}]'
+              delay: '0'
+              history: 31d
+              value_type: FLOAT
+              units: ms
+              description: 'Время ответа на qualify (OPTIONS). Не собирается, если qualify выключен.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.trunks[?(@.channelid==''{#CHANNELID}'')].latency'
+                - type: JAVASCRIPT
+                  parameters:
+                    - 'return JSON.parse(value)[0];'
+                - type: IN_RANGE
+                  parameters:
+                    - '0'
+                    - ''
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: asterisk.trunks.get
+              tags:
+                - tag: component
+                  value: trunk
+                - tag: trunk
+                  value: '{#TRUNKNAME}'
+              trigger_prototypes:
+                - uuid: 4e472cfebf654df9b190a61a166dbaaa
+                  expression: 'min(/Asterisk FreePBX Trunks by Zabbix agent/asterisk.trunk.latency[{#CHANNELID}],#3)>{$TRUNK.LATENCY.WARN}'
+                  name: 'Asterisk: Trunk {#TRUNKNAME} high latency (>{$TRUNK.LATENCY.WARN}ms)'
+                  priority: WARNING
+                  dependencies:
+                    - name: 'Asterisk: Trunk {#TRUNKNAME} is down'
+                      expression: 'max(/Asterisk FreePBX Trunks by Zabbix agent/asterisk.trunk.status[{#CHANNELID}],#3)=0'
+                  tags:
+                    - tag: scope
+                      value: performance
+            - uuid: d663cf06be484c309dace833ffe8b9c0
+              name: 'Trunk {#TRUNKNAME}: Active channels'
+              type: DEPENDENT
+              key: 'asterisk.trunk.calls[{#CHANNELID}]'
+              delay: '0'
+              history: 31d
+              description: 'Количество активных каналов (core show channels) на транке.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.trunks[?(@.channelid==''{#CHANNELID}'')].calls'
+                - type: JAVASCRIPT
+                  parameters:
+                    - 'return JSON.parse(value)[0];'
+              master_item:
+                key: asterisk.trunks.get
+              tags:
+                - tag: component
+                  value: trunk
+                - tag: trunk
+                  value: '{#TRUNKNAME}'
+          master_item:
+            key: asterisk.trunks.get
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var d = JSON.parse(value).trunks || [];
+                  return JSON.stringify(d.map(function (t) {
+                      return {
+                          '{#TRUNKNAME}': t.name,
+                          '{#CHANNELID}': t.channelid,
+                          '{#TECH}': t.tech,
+                          '{#DISABLED}': t.disabled
+                      };
+                  }));
+      tags:
+        - tag: class
+          value: telephony
+        - tag: target
+          value: freepbx
+      macros:
+        - macro: '{$TRUNK.LATENCY.WARN}'
+          value: '500'
+          description: 'Порог задержки qualify, мс.'
+        - macro: '{$TRUNK.LLD.FILTER.NAME.MATCHES}'
+          value: '.*'
+          description: 'Regex: какие транки обнаруживать (по имени).'
+        - macro: '{$TRUNK.LLD.FILTER.NAME.NOT_MATCHES}'
+          value: '^$'
+          description: 'Regex: какие транки исключить (по имени).'
+      valuemaps:
+        - uuid: f9eeaad518f44f62ad2410f42354f508
+          name: 'Asterisk trunk status'
+          mappings:
+            - value: '0'
+              newvalue: Down
+            - value: '1'
+              newvalue: Up
+            - value: '2'
+              newvalue: Unknown
+            - value: '3'
+              newvalue: Disabled
